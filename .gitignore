@@ -1,0 +1,6 @@
+Baocao_TH_*.xlsx
+~$*.xlsx
+__pycache__/
+*.py[cod]
+.agents/
+.codex/
