@@ -1,4 +1,5 @@
 Baocao_TH_*.xlsx
+logs/
 ~$*.xlsx
 __pycache__/
 *.py[cod]

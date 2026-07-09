@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import math
 import re
 import sys
@@ -57,16 +58,30 @@ def main() -> int:
         default=".",
         help="Thư mục lưu file báo cáo đầu ra. Mặc định là thư mục hiện tại.",
     )
+    parser.add_argument(
+        "--log-dir",
+        default="logs",
+        help="Thư mục lưu file log. Mặc định là ./logs.",
+    )
     args = parser.parse_args()
 
     base_dir = Path(__file__).resolve().parent
+    run_timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     input_dir = Path(args.input).resolve() if args.input else default_input_dir(base_dir)
     output_dir = Path(args.output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
+    log_dir = Path(args.log_dir).resolve()
+    log_file = setup_logging(log_dir, run_timestamp)
+    logging.info("Bắt đầu tổng hợp báo cáo SCADA")
+    logging.info("Thư mục dữ liệu đầu vào: %s", input_dir)
+    logging.info("Thư mục báo cáo đầu ra: %s", output_dir)
 
     xlsx_files = find_input_files(input_dir)
+    logging.info("Tìm thấy %s file .xlsx đầu vào", len(xlsx_files))
     if not xlsx_files:
-        print(f"Không tìm thấy file .xlsx trong: {input_dir}")
+        message = f"Không tìm thấy file .xlsx trong: {input_dir}"
+        logging.error(message)
+        print(message)
         return 1
 
     sheet_infos: list[SheetInfo] = []
@@ -74,27 +89,44 @@ def main() -> int:
     warnings: list[str] = []
 
     for file_path in xlsx_files:
+        logging.info("Đang đọc file: %s", file_path.name)
         try:
             workbook = read_xlsx(file_path)
         except Exception as exc:  # noqa: BLE001 - report and continue with other files
-            warnings.append(f"Không đọc được {file_path.name}: {exc}")
+            warning = f"Không đọc được {file_path.name}: {exc}"
+            warnings.append(warning)
+            logging.exception(warning)
             continue
 
         for sheet_name, sheet_path, used_range, rows in workbook:
             info = describe_sheet(file_path.name, sheet_name, sheet_path, used_range, rows)
             sheet_infos.append(info)
+            before_count = len(records)
             records.extend(extract_records(file_path.name, rows, warnings))
+            logging.info(
+                "Đọc sheet %s (%s), vùng %s, thêm %s bản ghi",
+                sheet_name,
+                sheet_path,
+                used_range,
+                len(records) - before_count,
+            )
 
     records.sort(key=lambda row: (row.work_date, workshop_sort_key(row.workshop), row.start_time))
+    logging.info("Tổng số bản ghi sau chuẩn hóa: %s", len(records))
 
     report_rows = build_report_rows(records)
     validate_step_3_rows(report_rows)
-    output_file = output_dir / f"Baocao_TH_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    logging.info("Dữ liệu đầu ra đã qua kiểm tra bước 3: %s dòng", len(report_rows))
+    output_file = output_dir / f"Baocao_TH_{run_timestamp}.xlsx"
     write_xlsx(output_file, OUTPUT_COLUMNS, report_rows, sheet_name="Bao cao tong hop")
+    logging.info("Đã tạo file báo cáo: %s", output_file)
+    for warning in warnings:
+        logging.warning(warning)
 
     print_step_1(sheet_infos, len(xlsx_files), warnings)
     print_step_2(records)
-    print_step_3(output_file, report_rows)
+    print_step_3(output_file, report_rows, log_file)
+    logging.info("Hoàn thành tổng hợp báo cáo SCADA")
     return 0
 
 
@@ -102,6 +134,18 @@ def configure_console() -> None:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+def setup_logging(log_dir: Path, run_timestamp: str) -> Path:
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / f"scada_{run_timestamp}.log"
+    logging.basicConfig(
+        filename=log_file,
+        level=logging.INFO,
+        encoding="utf-8",
+        format="%(asctime)s | %(levelname)s | %(message)s",
+    )
+    return log_file
 
 
 def default_input_dir(base_dir: Path) -> Path:
@@ -657,7 +701,7 @@ def print_step_2(records: list[InputRecord]) -> None:
     )
 
 
-def print_step_3(output_file: Path, rows: list[list[Any]]) -> None:
+def print_step_3(output_file: Path, rows: list[list[Any]], log_file: Path) -> None:
     print("\n=== Bước 3: File Excel báo cáo tổng hợp ===")
     structure_rows = [
         ["STT", "Số thứ tự", "Đánh số liên tục sau khi sắp xếp"],
@@ -671,6 +715,7 @@ def print_step_3(output_file: Path, rows: list[list[Any]]) -> None:
     ]
     print_table(["Cột", "Ý nghĩa", "Quy tắc tạo dữ liệu"], structure_rows)
     print(f"\nĐã tạo file: {output_file}")
+    print(f"File log: {log_file}")
     print("\nMột số dòng đầu:")
     print_table(OUTPUT_COLUMNS, rows[:5], max_width=90)
 
